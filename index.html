@@ -354,8 +354,19 @@ const TRAFFIC_COLORS = [
 ];
 
 // ---- world constants -------------------------------------------------------------
-const CHUNK = 60;            // city block pitch: streets run along x = k*CHUNK and z = k*CHUNK
-const ROAD_W = 4.5;          // street half-width
+const CHUNK = 70;            // city block pitch: streets run along x = k*CHUNK and z = k*CHUNK
+const ROAD_W = 4.5;          // base street half-width
+// Street half-width varies per road line so the grid breathes: alleys stay tight,
+// some lines open into boulevards. The hash is canonical per line index, so the
+// chunk that draws a line, the chunk that lives behind it and every consumer of
+// roadAt all agree on its width without sharing state.
+function roadHalfW(line, vertical) {
+  const h = vertical
+    ? Math.sin(line * 12.9898 + 78.233) * 43758.5453
+    : Math.sin(line * 39.425 + 11.135) * 24634.6345;
+  const f = h - Math.floor(h);
+  return ROAD_W * (0.85 + f * f * 1.25);      // ~3.8 .. 9.4 m half-width
+}
 const VIEW_R = 3;            // chunks kept alive around the player
 const BASE_TOP = 62;
 const BUILD_TIME = 1.5;
@@ -1042,18 +1053,21 @@ function buildChunk(cx, cz) {
     list.push(b);
   };
 
-  // streets: vertical at x0, horizontal at z0, intersection square; grain locked to world
-  const stripV = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_W * 2, CHUNK - ROAD_W * 2), M.roadV);
+  // streets: vertical at x0, horizontal at z0, intersection square; each line's own width
+  const vW = roadHalfW(cx, 1), hW = roadHalfW(cz, 0);
+  const vW2 = roadHalfW(cx + 1, 1), hW2 = roadHalfW(cz + 1, 0);
+  const vLen = CHUNK - hW - hW2, hLen = CHUNK - vW - vW2;
+  const stripV = new THREE.Mesh(new THREE.PlaneGeometry(vW * 2, vLen), M.roadV);
   stripV.rotation.x = -Math.PI / 2;
-  stripV.position.set(x0, 0.01, z0 + CHUNK / 2);
+  stripV.position.set(x0, 0.01, z0 + hW + vLen / 2);
   stripV.receiveShadow = true;
   g.add(stripV);
-  const stripH = new THREE.Mesh(new THREE.PlaneGeometry(CHUNK - ROAD_W * 2, ROAD_W * 2), M.roadH);
+  const stripH = new THREE.Mesh(new THREE.PlaneGeometry(hLen, hW * 2), M.roadH);
   stripH.rotation.x = -Math.PI / 2;
-  stripH.position.set(x0 + CHUNK / 2, 0.01, z0);
+  stripH.position.set(x0 + vW + hLen / 2, 0.01, z0);
   stripH.receiveShadow = true;
   g.add(stripH);
-  const inter = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_W * 2, ROAD_W * 2), M.roadV);
+  const inter = new THREE.Mesh(new THREE.PlaneGeometry(vW * 2, hW * 2), M.roadV);
   inter.rotation.x = -Math.PI / 2;
   inter.position.set(x0, 0.012, z0);
   inter.receiveShadow = true;
@@ -1062,25 +1076,30 @@ function buildChunk(cx, cz) {
   // markings: centre dashes plus zebra crosswalks on all four approaches
   const mk = [];
   for (let i = 0; i < 5; i++) {
-    mk.push({ w: 0.3, h: 0.02, d: 3, x: x0, y: 0.02, z: z0 + ROAD_W + 5 + i * 8 });
-    mk.push({ w: 0.3, h: 0.02, d: 3, x: x0, y: 0.02, z: z0 - ROAD_W - 5 - i * 8 });
-    mk.push({ w: 3, h: 0.02, d: 0.3, x: x0 + ROAD_W + 5 + i * 8, y: 0.02, z: z0 });
-    mk.push({ w: 3, h: 0.02, d: 0.3, x: x0 - ROAD_W - 5 - i * 8, y: 0.02, z: z0 });
+    mk.push({ w: 0.3, h: 0.02, d: 3, x: x0, y: 0.02, z: z0 + hW + 5 + i * 8 });
+    mk.push({ w: 0.3, h: 0.02, d: 3, x: x0, y: 0.02, z: z0 + CHUNK - hW2 - 5 - i * 8 });
+    mk.push({ w: 3, h: 0.02, d: 0.3, x: x0 + vW + 5 + i * 8, y: 0.02, z: z0 });
+    mk.push({ w: 3, h: 0.02, d: 0.3, x: x0 + CHUNK - vW2 - 5 - i * 8, y: 0.02, z: z0 });
   }
   for (let s = 0; s < 4; s++) {
-    for (let k = 0; k < 5; k++) {
-      const across = -ROAD_W + 1.2 + k * 1.65;
-      if (s === 0) mk.push({ w: 0.55, h: 0.02, d: 2.2, x: x0 + across, y: 0.02, z: z0 + ROAD_W + 1.6 });
-      if (s === 1) mk.push({ w: 0.55, h: 0.02, d: 2.2, x: x0 + across, y: 0.02, z: z0 - ROAD_W - 1.6 });
-      if (s === 2) mk.push({ w: 2.2, h: 0.02, d: 0.55, x: x0 + ROAD_W + 1.6, y: 0.02, z: z0 + across });
-      if (s === 3) mk.push({ w: 2.2, h: 0.02, d: 0.55, x: x0 - ROAD_W - 1.6, y: 0.02, z: z0 + across });
+    const nkV = Math.max(2, Math.floor((2 * vW - 2.4) / 1.65));
+    const nkH = Math.max(2, Math.floor((2 * hW - 2.4) / 1.65));
+    for (let k = 0; k < nkV; k++) {
+      const across = -vW + 1.2 + k * 1.65;
+      if (s === 0) mk.push({ w: 0.55, h: 0.02, d: 2.2, x: x0 + across, y: 0.02, z: z0 + hW + 1.6 });
+      if (s === 1) mk.push({ w: 0.55, h: 0.02, d: 2.2, x: x0 + across, y: 0.02, z: z0 - hW - 1.6 });
+    }
+    for (let k = 0; k < nkH; k++) {
+      const across = -hW + 1.2 + k * 1.65;
+      if (s === 2) mk.push({ w: 2.2, h: 0.02, d: 0.55, x: x0 + vW + 1.6, y: 0.02, z: z0 + across });
+      if (s === 3) mk.push({ w: 2.2, h: 0.02, d: 0.55, x: x0 - vW - 1.6, y: 0.02, z: z0 + across });
     }
   }
   const markMesh = new THREE.Mesh(mergeBoxes(mk), voxelMat(desat(C.line, 0.04, 0.45), false, 0, 0.6));
   g.add(markMesh);
 
   // sidewalk ring plus the paved lot inside the block
-  const bx0 = x0 + ROAD_W, bz0 = z0 + ROAD_W, span = CHUNK - ROAD_W * 2;
+  const bx0 = x0 + vW, bz0 = z0 + hW, span = CHUNK - vW - hW;
   const SW = 2.4;
   trim.push(
     { w: span, h: 0.14, d: SW, x: bx0 + span / 2, y: 0.07, z: bz0 + SW / 2 },
@@ -1096,7 +1115,7 @@ function buildChunk(cx, cz) {
 
   // streetlights and traffic lights at the intersection corners
   for (const [sx, sz] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) {
-    const lx = x0 + sx * (ROAD_W + 0.9), lz = z0 + sz * (ROAD_W + 0.9);
+    const lx = x0 + sx * (vW + 0.9), lz = z0 + sz * (hW + 0.9);
     trim.push({ w: 0.14, h: 4.2, d: 0.14, x: lx, y: 2.1, z: lz });
     glowBatch.add(lx - sx * 0.7, 4.1, lz, 0, 1.1, 0.16, 0.3, mix(PALETTE.yellow, WHITE, 0.55));
     trim.push({ w: 0.9, h: 0.1, d: 0.1, x: lx - sx * 0.45, y: 4.15, z: lz });
@@ -1135,37 +1154,107 @@ function buildChunk(cx, cz) {
     m.receiveShadow = true;
     g.add(m);
   };
-  // Manhattan: tall slabs on a 4x4 lot grid, setbacks and rooftop clutter
-  const placeNyc = () => {
-    for (let gx = 0; gx < 4; gx++) for (let gz = 0; gz < 4; gz++) {
-      if (rnd() < 0.28) continue;
-      const cw = ispan / 4;
-      const w = 7 + rnd() * (cw - 8), d = 7 + rnd() * (cw - 8);
-      const h = 18 + rnd() * 34;
-      const x = ix + gx * cw + cw / 2 + (rnd() - 0.5) * 2, z = iz + gz * cw + cw / 2 + (rnd() - 0.5) * 2;
-      const mat = rnd() < 0.45 ? M.glass[Math.floor(rnd() * M.glass.length)] : M.facade[Math.floor(rnd() * M.facade.length)];
-      addFacade(mat, { w, h, d, x, y: h / 2, z });
-      boxes.push({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 });
-      trim.push({ w: w * 0.92, h: 0.7, d: d * 0.92, x, y: h + 0.35, z });
-      if (rnd() < 0.7) trim.push({ w: 1.6, h: 1.1, d: 1.6, x: x + (rnd() - 0.5) * w * 0.4, y: h + 1.2, z: z + (rnd() - 0.5) * d * 0.4 });
-      if (rnd() < 0.5) { trim.push({ w: 0.16, h: 5, d: 0.16, x, y: h + 3, z }); glowBatch.add(x, h + 5.6, z, 0, 0.22, 0.22, 0.22, new THREE.Color(PALETTE.red)); }
-      if (rnd() < 0.35) trim.push({ w: 2.6, h: 2.2, d: 2.6, x, y: h + 1.8, z });   // water tower
-      signOn({ w, d, x, z }, faceOf(x, z));
+  // irregular lots: the inner lot is split recursively so buildings land in
+  // scattered clusters with courtyards between them, never on a rigid lot grid
+  const placeCluster = (density, hMin, hMax, glassChance) => {
+    const cells = [];
+    const split = (x, z, w, d, depth) => {
+      if (depth >= 3 || (w < 13 && d < 13) || rnd() < 0.3) { cells.push([x, z, w, d]); return; }
+      const horiz = w > d * 1.25 ? true : d > w * 1.25 ? false : rnd() < 0.5;
+      const t = 0.34 + rnd() * 0.32;
+      if (horiz) { const w1 = w * t; split(x, z, w1, d, depth + 1); split(x + w1, z, w - w1, d, depth + 1); }
+      else { const d1 = d * t; split(x, z, w, d1, depth + 1); split(x, z + d1, w, d - d1, depth + 1); }
+    };
+    split(ix, iz, ispan, ispan, 0);
+    for (const [x, z, w, d] of cells) {
+      if (rnd() > density) {                       // left open: courtyard green
+        if (rnd() < 0.4) {
+          const t = rnd() < 0.5 ? buildOak() : buildPine();
+          t.position.set(x + 1.5 + rnd() * Math.max(1, w - 3), 0, z + 1.5 + rnd() * Math.max(1, d - 3));
+          t.scale.setScalar(0.7 + rnd() * 0.4);
+          g.add(t);
+          boxes.push({ x0: t.position.x - 0.6, x1: t.position.x + 0.6, z0: t.position.z - 0.6, z1: t.position.z + 0.6 });
+        }
+        continue;
+      }
+      const bw = w * (0.6 + rnd() * 0.28), bd = d * (0.6 + rnd() * 0.28);
+      const bh = hMin + rnd() * (hMax - hMin);
+      const bx = x + w / 2 + (rnd() - 0.5) * (w - bw) * 0.5;
+      const bz = z + d / 2 + (rnd() - 0.5) * (d - bd) * 0.5;
+      const mat = rnd() < glassChance ? M.glass[Math.floor(rnd() * M.glass.length)] : M.facade[Math.floor(rnd() * M.facade.length)];
+      addFacade(mat, { w: bw, h: bh, d: bd, x: bx, y: bh / 2, z: bz });
+      boxes.push({ x0: bx - bw / 2, x1: bx + bw / 2, z0: bz - bd / 2, z1: bz + bd / 2 });
+      trim.push({ w: bw * 0.92, h: 0.7, d: bd * 0.92, x: bx, y: bh + 0.35, z: bz });
+      if (rnd() < 0.7) trim.push({ w: 1.6, h: 1.1, d: 1.6, x: bx + (rnd() - 0.5) * bw * 0.4, y: bh + 1.2, z: bz + (rnd() - 0.5) * bd * 0.4 });
+      if (rnd() < 0.45) { trim.push({ w: 0.16, h: 5, d: 0.16, x: bx, y: bh + 3, z: bz }); glowBatch.add(bx, bh + 5.6, bz, 0, 0.22, 0.22, 0.22, new THREE.Color(PALETTE.red)); }
+      if (rnd() < 0.3) trim.push({ w: 2.6, h: 2.2, d: 2.6, x: bx, y: bh + 1.8, z: bz });   // water tower
+      signOn({ w: bw, d: bd, x: bx, z: bz }, faceOf(bx, bz));
     }
   };
-  // Shibuya: packed mid-rise, neon everywhere
-  const placeShibuya = () => {
-    for (let gx = 0; gx < 3; gx++) for (let gz = 0; gz < 3; gz++) {
-      if (rnd() < 0.12) continue;
-      const cw = ispan / 3;
-      const w = 8 + rnd() * (cw - 9), d = 8 + rnd() * (cw - 9);
-      const h = 9 + rnd() * 14;
-      const x = ix + gx * cw + cw / 2 + (rnd() - 0.5) * 1.5, z = iz + gz * cw + cw / 2 + (rnd() - 0.5) * 1.5;
-      addFacade(M.facade[Math.floor(rnd() * M.facade.length)], { w, h, d, x, y: h / 2, z });
-      boxes.push({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 });
-      trim.push({ w: w * 0.95, h: 0.6, d: d * 0.95, x, y: h + 0.3, z });
-      signOn({ w, d, x, z }, faceOf(x, z));
+  // open paved square: fountain, planters, benches — room to drive through
+  const placePlaza = () => {
+    const cxp = ix + ispan / 2, czp = iz + ispan / 2;
+    trim.push({ w: 3.4, h: 0.9, d: 3.4, x: cxp, y: 0.45, z: czp });
+    trim.push({ w: 2.6, h: 0.5, d: 2.6, x: cxp, y: 1.1, z: czp });
+    glowBatch.add(cxp, 1.5, czp, 0, 2.2, 0.25, 2.2, mix(PALETTE.cyan, WHITE, 0.4));
+    boxes.push({ x0: cxp - 1.7, x1: cxp + 1.7, z0: czp - 1.7, z1: czp + 1.7 });
+    for (let i = 0; i < 6; i++) {
+      const a = i / 6 * Math.PI * 2 + rnd() * 0.4;
+      const pxp = cxp + Math.cos(a) * (ispan * 0.32), pzp = czp + Math.sin(a) * (ispan * 0.32);
+      if (rnd() < 0.5) {
+        trim.push({ w: 1.8, h: 0.8, d: 1.8, x: pxp, y: 0.4, z: pzp });
+        const t = buildOak(); t.position.set(pxp, 0.8, pzp); t.scale.setScalar(0.6);
+        g.add(t); boxes.push({ x0: pxp - 0.9, x1: pxp + 0.9, z0: pzp - 0.9, z1: pzp + 0.9 });
+      } else {
+        trim.push({ w: 1.9, h: 0.16, d: 0.5, x: pxp, y: 0.5, z: pzp });
+        trim.push({ w: 1.9, h: 0.5, d: 0.12, x: pxp, y: 0.75, z: pzp + 0.24 });
+        boxes.push({ x0: pxp - 0.95, x1: pxp + 0.95, z0: pzp - 0.3, z1: pzp + 0.35 });
+      }
     }
+    if (rnd() < 0.5) { const r = makeRamp(ix + 4 + rnd() * (ispan - 8), iz + 4 + rnd() * (ispan - 8), rnd() * 6.28); g.add(r); ramps.push(r.userData.ramp); }
+  };
+  // big green commons: winding path, mature trees and a reflective pond
+  const placeCommons = () => {
+    lawn(ispan - 2, ispan - 2);
+    const path = [];
+    let pxp = ix + 1, pzp = iz + 3 + rnd() * (ispan - 6);
+    for (let i = 0; i < 3; i++) {
+      const segX = ispan * (0.25 + rnd() * 0.2);
+      path.push({ w: segX, h: 0.06, d: 2.4, x: pxp + segX / 2, y: 0.13, z: pzp });
+      pxp += segX;
+      const segZ = ispan * (0.2 + rnd() * 0.25), dirZ = rnd() < 0.5 ? 1 : -1;
+      path.push({ w: 2.4, h: 0.06, d: segZ, x: pxp, y: 0.13, z: pzp + dirZ * segZ / 2 });
+      pzp = THREE.MathUtils.clamp(pzp + dirZ * segZ, iz + 2, iz + ispan - 2);
+    }
+    const pm = new THREE.Mesh(mergeBoxes(path), M.pavement);
+    pm.receiveShadow = true;
+    g.add(pm);
+    for (let i = 0; i < 7; i++) {
+      const kind = rnd();
+      const t = kind < 0.45 ? buildOak() : kind < 0.75 ? buildPine() : buildCherry();
+      t.position.set(ix + 2 + rnd() * (ispan - 4), 0, iz + 2 + rnd() * (ispan - 4));
+      t.scale.setScalar(0.85 + rnd() * 0.5);
+      g.add(t);
+      boxes.push({ x0: t.position.x - 0.7, x1: t.position.x + 0.7, z0: t.position.z - 0.7, z1: t.position.z + 0.7 });
+    }
+    const pond = new THREE.Mesh(new THREE.CircleGeometry(3 + rnd() * 2, 20), M.glass[0]);
+    pond.rotation.x = -Math.PI / 2;
+    pond.position.set(ix + ispan * (0.3 + rnd() * 0.4), 0.14, iz + ispan * (0.3 + rnd() * 0.4));
+    g.add(pond);
+    if (rnd() < 0.4) { const r = makeRamp(ix + 4 + rnd() * (ispan - 8), iz + 4 + rnd() * (ispan - 8), rnd() * 6.28); g.add(r); ramps.push(r.userData.ramp); }
+  };
+  // service yard: parked trailers and cones — gritty open space
+  const placeYard = () => {
+    lawn(ispan - 6, ispan - 6);
+    const n = 2 + Math.floor(rnd() * 3);
+    for (let i = 0; i < n; i++) {
+      const tx = ix + 4 + rnd() * (ispan - 8), tz = iz + 4 + rnd() * (ispan - 8);
+      trim.push({ w: 2.4, h: 2.6, d: 6.2, x: tx, y: 1.3, z: tz });
+      boxes.push({ x0: tx - 1.3, x1: tx + 1.3, z0: tz - 3.2, z1: tz + 3.2 });
+      trim.push({ w: 2.2, h: 0.3, d: 6.0, x: tx, y: 2.75, z: tz });
+    }
+    for (let i = 0; i < 6; i++)
+      glowBatch.add(ix + 2 + rnd() * (ispan - 4), 0.35, iz + 2 + rnd() * (ispan - 4), 0, 0.34, 0.7, 0.34, new THREE.Color(C.coneOrange));
   };
   const placePark = (forest) => {
     lawn(ispan - 2, ispan - 2);
@@ -1217,31 +1306,52 @@ function buildChunk(cx, cz) {
     const dist = Math.hypot(x0 + CHUNK / 2, z0 + CHUNK / 2);
     const roll = rnd();
     if (dist < 420) {
-      if (roll < 0.34) placeNyc();
-      else if (roll < 0.68) placeShibuya();
-      else if (roll < 0.86) placePark(false);
-      else if (roll < 0.95) placeHouse();
+      if (roll < 0.30) placeCluster(0.82, 16, 52, 0.45);
+      else if (roll < 0.56) placeCluster(0.78, 8, 22, 0.2);
+      else if (roll < 0.70) placePark(false);
+      else if (roll < 0.82) placePlaza();
+      else if (roll < 0.92) placeHouse();
       else placeTurbine();
     } else if (dist < 1100) {
-      if (roll < 0.34) placePark(false);
-      else if (roll < 0.66) placeHouse();
-      else if (roll < 0.9) placeShibuya();
+      if (roll < 0.26) placePark(false);
+      else if (roll < 0.46) placeCluster(0.6, 7, 16, 0.15);
+      else if (roll < 0.62) placeCommons();
+      else if (roll < 0.80) placeHouse();
+      else if (roll < 0.92) placeYard();
       else placeTurbine();
     } else {
-      if (roll < 0.6) placePark(true);
-      else if (roll < 0.82) placeHouse();
+      if (roll < 0.52) placePark(true);
+      else if (roll < 0.68) placeCommons();
+      else if (roll < 0.84) placeHouse();
       else placeTurbine();
     }
-    // roadside green between the street and the block edge
-    for (let i = 0; i < 3; i++) {
-      const t = rnd() < 0.5 ? buildPine() : buildOak();
+    // roadside furniture between the street and the block edge
+    for (let i = 0; i < 4; i++) {
       const side = Math.floor(rnd() * 4);
       const along = rnd() * span;
-      const x = side === 0 ? bx0 + 1.5 : side === 1 ? bx0 + span - 1.5 : bx0 + along;
-      const z = side === 2 ? bz0 + 1.5 : side === 3 ? bz0 + span - 1.5 : bz0 + along;
-      t.position.set(x, 0, z);
-      g.add(t);
-      boxes.push({ x0: x - 0.6, x1: x + 0.6, z0: z - 0.6, z1: z + 0.6 });
+      const x = side === 0 ? bx0 + 1.4 : side === 1 ? bx0 + span - 1.4 : bx0 + along;
+      const z = side === 2 ? bz0 + 1.4 : side === 3 ? bz0 + span - 1.4 : bz0 + along;
+      const kind = rnd();
+      if (kind < 0.4) {
+        const t = rnd() < 0.5 ? buildPine() : buildOak();
+        t.position.set(x, 0, z);
+        g.add(t);
+        boxes.push({ x0: x - 0.6, x1: x + 0.6, z0: z - 0.6, z1: z + 0.6 });
+      } else if (kind < 0.55) {
+        trim.push({ w: 0.34, h: 0.7, d: 0.34, x, y: 0.35, z });                 // hydrant
+        glowBatch.add(x, 0.55, z, 0, 0.2, 0.2, 0.2, new THREE.Color(PALETTE.red));
+      } else if (kind < 0.7) {
+        trim.push({ w: 0.7, h: 0.8, d: 0.7, x, y: 0.4, z });                    // bin
+      } else if (kind < 0.82) {
+        trim.push({ w: 1.7, h: 0.14, d: 0.45, x, y: 0.5, z });                  // bench
+        trim.push({ w: 1.7, h: 0.45, d: 0.1, x, y: 0.72, z: z + 0.22 });
+      } else if (kind < 0.92) {
+        trim.push({ w: 0.8, h: 2.1, d: 0.8, x, y: 1.05, z });                   // phone booth
+        glowBatch.add(x, 1.5, z - 0.42, 0, 0.6, 1.2, 0.06, mix(PALETTE.cyan, WHITE, 0.5));
+      } else {
+        for (let k = 0; k < 3; k++)
+          glowBatch.add(x + (rnd() - 0.5) * 2, 0.3, z + (rnd() - 0.5) * 2, 0, 0.34, 0.6, 0.34, new THREE.Color(C.coneOrange));
+      }
     }
   }
 
@@ -1289,8 +1399,8 @@ function rehomePed(w) {
   if (!keys.length) return false;
   const [cx, cz] = keys[Math.floor(random() * keys.length)].split(',').map(Number);
   const x0 = cx * CHUNK, z0 = cz * CHUNK;
-  const ax = x0 + ROAD_W + 1.2, az = z0 + ROAD_W + 1.2;
-  const bx = x0 + CHUNK - ROAD_W - 1.2, bz = z0 + CHUNK - ROAD_W - 1.2;
+  const ax = x0 + roadHalfW(cx, 1) + 1.2, az = z0 + roadHalfW(cz, 0) + 1.2;
+  const bx = x0 + CHUNK - roadHalfW(cx + 1, 1) - 1.2, bz = z0 + CHUNK - roadHalfW(cz + 1, 0) - 1.2;
   const e = Math.floor(random() * 4);
   if (e === 0) { w.ax = ax; w.az = az; w.bx = bx; w.bz = az; }
   if (e === 1) { w.ax = bx; w.az = bz; w.bx = ax; w.bz = bz; }
@@ -1341,7 +1451,7 @@ const SKY_KEYS = [
   { e: 1.00, h: '#a8cfe0', z: '#4d80b8', sun: 3.40, amb: 0.18 },
 ];
 for (const k of SKY_KEYS) { k.h = new THREE.Color(k.h); k.z = new THREE.Color(k.z); }
-let domeGeo = null, domeColAttr = null, hemiLight = null, stars = null;
+let domeGeo = null, domeColAttr = null, hemiLight = null, stars = null, dome = null;
 let sunDisc = null, sunGlow = null, rainMesh = null;
 const rainData = [];
 const RAIN_N = 420;
@@ -1402,6 +1512,10 @@ function updateSky(dt) {
   }
   domeColAttr.needsUpdate = true;
   scene.fog.color.copy(skyHorizon);
+  // the sky shell and star field ride along with the car, or driving past the
+  // dome radius leaves you under a black ceiling
+  dome.position.set(px, 0, pz);
+  stars.position.set(px, 0, pz);
 
   sun.intensity = sunI * (1 - cloud * 0.75);
   if (hemiLight) {
@@ -1615,7 +1729,7 @@ function spawnBeacon() {
     const k = Math.round((vertical ? pz : px) / CHUNK) + (random() < 0.5 ? -1 : 1) * (1 + Math.floor(random() * 2));
     const line = k * CHUNK;
     const along = (vertical ? pz : px) + (random() < 0.5 ? -1 : 1) * (90 + random() * 80);
-    const off = (ROAD_W + 2.4) * (random() < 0.5 ? -1 : 1);
+    const off = (roadHalfW(k, vertical) + 1.6) * (random() < 0.5 ? -1 : 1);
     if (vertical) { x = line + off; z = along; } else { x = along; z = line + off; }
   } while (Math.hypot(x - px, z - pz) < 55 && ++tries < 8);
   const g = beaconMesh(new THREE.Color(EVENT_DEFS[type].color));
@@ -1845,11 +1959,12 @@ function wrapAround(g, bx, bz) {
   if (g.position.z - pz > bz) g.position.z -= bz * 2;
   if (g.position.z - pz < -bz) g.position.z += bz * 2;
 }
-// A street runs along any x or z that is a multiple of CHUNK; between them is off-road.
+// A street runs along any x or z that is a multiple of CHUNK, each with its own width;
+// between them is off-road.
 function roadAt(x, z) {
   const mx = ((x % CHUNK) + CHUNK) % CHUNK, mz = ((z % CHUNK) + CHUNK) % CHUNK;
   const dx = Math.min(mx, CHUNK - mx), dz = Math.min(mz, CHUNK - mz);
-  return dx <= ROAD_W + 0.5 || dz <= ROAD_W + 0.5;
+  return dx <= roadHalfW(Math.round(x / CHUNK), 1) + 0.5 || dz <= roadHalfW(Math.round(z / CHUNK), 0) + 0.5;
 }
 
 function build() {
@@ -1870,7 +1985,7 @@ function build() {
   }
   domeGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
   domeColAttr = domeGeo.attributes.color;
-  const dome = new THREE.Mesh(domeGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false }));
+  dome = new THREE.Mesh(domeGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false }));
   scene.add(dome);
 
   const sunCol = hueTo(mix(PALETTE.yellow, WHITE, 0.45), 0.11, 0.45);
@@ -2212,7 +2327,7 @@ function trySpawnTraffic() {
   const k = Math.round((vertical ? px : pz) / CHUNK) + (random() < 0.5 ? -1 : 1) * (1 + Math.floor(random() * 2));
   const line = k * CHUNK;
   const dir = random() < 0.5 ? 1 : -1;
-  const off = (random() < 0.5 ? -1 : 1) * 2.2;             // which half of the street
+  const off = (random() < 0.5 ? -1 : 1) * Math.min(roadHalfW(k, vertical) * 0.45, 3.2);   // which half of the street
   const along = (vertical ? pz : px) + (random() < 0.5 ? -1 : 1) * (120 + random() * 60);
   t.active = true; t.passed = false; t.vertical = vertical; t.dir = dir; t.cool = 0;
   t.type = Math.floor(random() * TRAFFIC_TYPES.length);
@@ -2245,7 +2360,7 @@ function trySpawnObstacle() {
   const k = Math.round((vertical ? px : pz) / CHUNK) + (random() < 0.5 ? -1 : 1);
   const line = k * CHUNK;
   const along = (vertical ? pz : px) + (random() < 0.5 ? -1 : 1) * (60 + random() * 90);
-  const off = (random() - 0.5) * (ROAD_W * 2 - 2);
+  const off = (random() - 0.5) * (roadHalfW(k, vertical) * 2 - 3);
   o.group.position.set(vertical ? line + off : along, 0, vertical ? along : line + off);
   o.group.rotation.y = random() * 6.28;
 }
@@ -2277,7 +2392,7 @@ function update(dt) {
   // steering: eased input, and less lock the faster you go
   const steerTarget = (isHeld('right') ? 1 : 0) - (isHeld('left') ? 1 : 0);
   steerIn = THREE.MathUtils.damp(steerIn, steerTarget, 7, dt);
-  const steerAng = steerIn * 0.62 / (1 + speed * 0.018);
+  const steerAng = steerIn * 0.62 / (1 + speed * 0.026);
 
   const onRoad = roadAt(px, pz);
 
@@ -2316,7 +2431,7 @@ function update(dt) {
       }
     }
 
-    const grip = (0.8 + car.grip * 0.5) * (onRoad ? 1 : 0.55);
+    const grip = (1.02 + car.grip * 0.55) * (onRoad ? 1 : 0.68);
     let engine = 0;
     if (isHeld('up')) engine = 22 + car.top * 26;
     else if (isHeld('down')) engine = u > 1 ? -(26 + car.accel * 10) : -(10 + car.accel * 6);
@@ -2329,18 +2444,40 @@ function update(dt) {
     const alphaF = Math.atan2(w + yawRate * 1.6, ref) - steerAng * steerSign;
     const alphaR = Math.atan2(w - yawRate * 1.6, ref);
     driftSlip = alphaR;
-    const clampSlip = a => THREE.MathUtils.clamp(a, -0.30, 0.30);
+    // tyre force: linear in slip angle up to a wide peak, then clamped. The wide
+    // linear band is what makes turns feel planted; the old narrow one let the car
+    // wash out at half lock.
+    const clampSlip = a => THREE.MathUtils.clamp(a, -0.38, 0.38);
     // weight transfer: braking shifts load forward and bites harder there
     const load = THREE.MathUtils.clamp((engine + drag) * 0.004, -0.18, 0.18);
     const hb = isHeld('handbrake') ? 1 : 0;
-    const Ffy = -36 * clampSlip(alphaF) * grip * (1 - load);
-    const Fry = -36 * clampSlip(alphaR) * grip * (1 + load) * (hb ? 0.25 : 1);
+    // throttle steals some lateral grip (combined slip), like a real tyre friction circle
+    const comb = 1 - 0.30 * Math.min(Math.abs(engine) / 40, 1);
+    const Ffy = -38 * clampSlip(alphaF) * grip * comb * (1 - load);
+    const Fry = -38 * clampSlip(alphaR) * grip * comb * (1 + load) * (hb ? 0.22 : 1);
 
     const axL = engine + drag;
     const ayL = Ffy * Math.cos(steerAng) + Fry;
     vx += (fx * axL + rx * ayL) * dt;
     vz += (fz * axL + rz * ayL) * dt;
+    // grip assist: bleed slip velocity into the heading each step, so corners bite
+    // instead of washing wide. Handbrake or a big rear slide switches it off, which
+    // is what keeps drifts and the handbrake event alive.
+    const assist = 7.0 * (1 - hb) * (1 - Math.min(Math.abs(driftSlip) / 0.45, 0.85));
+    if (assist > 0) {
+      const u2 = vx * fx + vz * fz;
+      const w2 = (vx * rx + vz * rz) * Math.exp(-assist * dt);
+      vx = fx * u2 + rx * w2;
+      vz = fz * u2 + rz * w2;
+    }
     yawRate += 1.6 * (Ffy * Math.cos(steerAng) - Fry) / 1.2 * dt;
+    yawRate -= yawRate * 1.5 * dt;         // mild yaw damping: straightens after a slide
+    // grip-limited yaw: never ask the tyres for a turn sharper than they can hold,
+    // which is what turned fast corners into slides. Handbrake or an existing rear
+    // slide relaxes the cap so drifts still happen on purpose.
+    const slipRelief = 1 + 2 * Math.min(Math.abs(driftSlip) / 0.4, 1) + hb * 3;
+    const maxYaw = (15 / Math.max(Math.abs(u), 3)) * slipRelief;
+    yawRate = THREE.MathUtils.clamp(yawRate, -maxYaw, maxYaw);
     heading += yawRate * dt;
   }
   px += vx * dt;
@@ -2353,7 +2490,7 @@ function update(dt) {
   }
   // tyres smoking and screaming once the rear steps out
   driftT -= dt;
-  if (carY <= 0 && Math.abs(driftSlip) > 0.16 && speed > 8 && driftT <= 0) {
+  if (carY <= 0 && Math.abs(driftSlip) > 0.22 && speed > 8 && driftT <= 0) {
     driftT = 0.09;
     burst(px - fx * 1.4 + rx * 0.9, 0.25, pz - fz * 1.4 + rz * 0.9, 2, 1.6, mix(WHITE, C.asphalt, 0.45));
     burst(px - fx * 1.4 - rx * 0.9, 0.25, pz - fz * 1.4 - rz * 0.9, 2, 1.6, mix(WHITE, C.asphalt, 0.45));

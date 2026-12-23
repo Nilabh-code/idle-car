@@ -1874,6 +1874,7 @@ function reset() {
   spawnTimer = 1.6; obstacleTimer = 3.5; nextMilestone = 1000;
   rumbleT = 0; steerIn = 0;
   vx = 0; vz = 0; yawRate = 0; driftT = 0; carY = 0; vy = 0; airTime = 0;
+  camDirX = 0; camDirZ = -1; crashBlend = 0;
   if (event) { for (const m of event.meshes) scene.remove(m); event = null; }
   eventBanner.style.opacity = 0;
   for (const b of BEACONS) scene.remove(b.group);
@@ -1941,7 +1942,7 @@ function trySpawnTraffic() {
   const dir = random() < 0.5 ? 1 : -1;
   const off = (random() < 0.5 ? -1 : 1) * 2.2;             // which half of the street
   const along = (vertical ? pz : px) + (random() < 0.5 ? -1 : 1) * (120 + random() * 60);
-  t.active = true; t.passed = false; t.vertical = vertical; t.dir = dir;
+  t.active = true; t.passed = false; t.vertical = vertical; t.dir = dir; t.cool = 0;
   t.type = Math.floor(random() * TRAFFIC_TYPES.length);
   t.g.forEach((sub, i) => sub.visible = i === t.type);
   t.group.visible = true;
@@ -1961,6 +1962,7 @@ function trySpawnObstacle() {
   const o = OBSTACLES.find(o => !o.active);
   if (!o) return;
   o.active = true;
+  o.cool = 0;
   const isCone = random() < 0.6;
   o.cone.visible = isCone;
   o.rock.visible = !isCone;
@@ -2051,7 +2053,8 @@ function update(dt) {
 
     // slip angles: where the wheels point versus where the car actually travels
     const ref = Math.max(Math.abs(u), 2);
-    const alphaF = Math.atan2(w + yawRate * 1.6, ref) - steerAng;
+    const steerSign = u < 0 ? -1 : 1;      // reversing steers the other way, like a car
+    const alphaF = Math.atan2(w + yawRate * 1.6, ref) - steerAng * steerSign;
     const alphaR = Math.atan2(w - yawRate * 1.6, ref);
     driftSlip = alphaR;
     const clampSlip = a => THREE.MathUtils.clamp(a, -0.30, 0.30);
@@ -2116,11 +2119,13 @@ function update(dt) {
     const type = TRAFFIC_TYPES[t.type];
     const hx = t.vertical ? type.w / 2 : type.l / 2, hz = t.vertical ? type.l / 2 : type.w / 2;
     const ox = hx + pr - Math.abs(dx), oz = hz + pr - Math.abs(dz);
-    if (ox > 0 && oz > 0) {
+    if (ox > 0 && oz > 0 && t.cool <= 0) {
       // glancing blows scrape and bounce; only a proper hit ends the round
       const hit = ox < oz ? resolveHit(dx < 0 ? -1 : 1, 0, ox) : resolveHit(0, dz < 0 ? -1 : 1, oz);
+      t.cool = 0.35;
       if (hit) return;
     }
+    if (t.cool > 0) t.cool -= dt;
     if (!t.passed && dx * dx + dz * dz < 16) { t.passed = true; if (speed > 20) noise(0.14, 0.06, 1400); }
   }
   for (const o of OBSTACLES) {
@@ -2128,10 +2133,12 @@ function update(dt) {
     const dx = o.group.position.x - px, dz = o.group.position.z - pz;
     if (dx * dx + dz * dz > 190 * 190) { o.active = false; o.group.visible = false; continue; }
     const ox = o.w / 2 + pr - Math.abs(dx), oz = o.l / 2 + pr - Math.abs(dz);
-    if (ox > 0 && oz > 0) {
+    if (ox > 0 && oz > 0 && o.cool <= 0) {
       const hit = ox < oz ? resolveHit(dx < 0 ? -1 : 1, 0, ox) : resolveHit(0, dz < 0 ? -1 : 1, oz);
+      o.cool = 0.35;
       if (hit) { o.active = false; o.group.visible = false; return; }
     }
+    if (o.cool > 0) o.cool -= dt;
   }
   // buildings, tree trunks and houses: circle against their boxes
   for (const ch of chunks.values()) {
@@ -2141,8 +2148,20 @@ function update(dt) {
       const ddx = px - qx, ddz = pz - qz;
       const d2 = ddx * ddx + ddz * ddz;
       if (d2 < pr * pr) {
-        const d = Math.sqrt(Math.max(d2, 1e-6));
-        if (resolveHit(ddx / d, ddz / d, pr - d)) return;
+        let hit;
+        if (d2 < 1e-6) {
+          // dead centre inside the box: push out along the shallowest face
+          const dl = px - b.x0, dr = b.x1 - px, dn = pz - b.z0, df = b.z1 - pz;
+          const m = Math.min(dl, dr, dn, df);
+          hit = m === dl ? resolveHit(-1, 0, dl + pr)
+            : m === dr ? resolveHit(1, 0, dr + pr)
+            : m === dn ? resolveHit(0, -1, dn + pr)
+            : resolveHit(0, 1, df + pr);
+        } else {
+          const d = Math.sqrt(d2);
+          hit = resolveHit(ddx / d, ddz / d, pr - d);
+        }
+        if (hit) return;
       }
     }
   }
@@ -2154,14 +2173,14 @@ function resolveHit(nx, nz, depth) {
   px += nx * depth;
   pz += nz * depth;
   const vn = vx * nx + vz * nz;
-  if (vn >= 0) return false;
+  if (vn >= -3) return false;              // merely brushing: push out, no drama
   vx -= 1.35 * vn * nx;
   vz -= 1.35 * vn * nz;
   vx *= 0.82; vz *= 0.82;
   yawRate *= 0.5;
   const hit = -vn;
   if (hit > 26) { crash(); return true; }
-  shake = Math.max(shake, Math.min(0.45, hit * 0.014));
+  shake = Math.max(shake, Math.min(0.35, hit * 0.012));
   noise(0.1, 0.1, 900);
   return false;
 }
@@ -2192,11 +2211,12 @@ function setFov(target, dt) {
   }
 }
 
+// The camera trails along a damped travel direction, so drifts and spins sweep the
+// view smoothly instead of whipping it around.
+let camDirX = 0, camDirZ = -1, crashBlend = 0;
 function chaseCamPos(out) {
-  // fully locked behind the car's nose, low and tight — a proper chase-cam POV
-  const f = Math.sin(heading), fc = -Math.cos(heading);
   const back = 8.1 + Math.min(Math.abs(speed), 80) * 0.026;
-  return out.set(px - f * back, 3.7 + Math.min(Math.abs(speed), 80) * 0.010, pz - fc * back);
+  return out.set(px - camDirX * back, 3.7 + Math.min(Math.abs(speed), 80) * 0.010, pz - camDirZ * back);
 }
 
 function draw(dt) {
@@ -2248,20 +2268,32 @@ function draw(dt) {
       camera.lookAt(_v1);
       setFov(52 + 10 * k, dt);
     } else {
-      camera.position.x = THREE.MathUtils.damp(camera.position.x, chaseCamPos(_v1).x, 16, dt);
-      camera.position.y = THREE.MathUtils.damp(camera.position.y, _v1.y, 16, dt);
-      camera.position.z = THREE.MathUtils.damp(camera.position.z, _v1.z, 16, dt);
-      // FH-style look-ahead: the camera leads along where you are actually travelling
+      // one damped travel direction drives both the chase point and the look-ahead
       const vm = speed;
-      camera.lookAt(vm > 6 ? px + vx / vm * 7 : px + Math.sin(heading) * 7,
-        1.05,
-        vm > 6 ? pz + vz / vm * 7 : pz - Math.cos(heading) * 7);
+      const tx = vm > 8 ? vx / vm : Math.sin(heading);
+      const tz = vm > 8 ? vz / vm : -Math.cos(heading);
+      camDirX = THREE.MathUtils.damp(camDirX, tx, 5, dt);
+      camDirZ = THREE.MathUtils.damp(camDirZ, tz, 5, dt);
+      const dl = Math.hypot(camDirX, camDirZ) || 1;
+      camDirX /= dl; camDirZ /= dl;
+      camera.position.x = THREE.MathUtils.damp(camera.position.x, chaseCamPos(_v1).x, 10, dt);
+      camera.position.y = THREE.MathUtils.damp(camera.position.y, _v1.y, 10, dt);
+      camera.position.z = THREE.MathUtils.damp(camera.position.z, _v1.z, 10, dt);
+      camera.lookAt(px + camDirX * 7, 1.05, pz + camDirZ * 7);
       setFov(56 + (isHeld('up') ? 7 : 0) + Math.min(Math.abs(speed), 80) * 0.06, dt);
     }
   } else if (state === 'over' || state === 'won') {
-    crashCamA += dt * 0.3;
-    camera.position.set(carG.position.x + Math.sin(crashCamA) * 8.5, 3.4, carG.position.z + Math.cos(crashCamA) * 8.5);
-    camera.lookAt(carG.position.x, 0.9, carG.position.z);
+    // swoop up and around the wreck: tight radius, rising height, so nearby trees
+    // and walls never swallow the lens
+    crashBlend = Math.min(1, crashBlend + dt * 1.4);
+    crashCamA += dt * 0.18;
+    const rad = 6 + crashBlend * 2.5;
+    _v1.set(carG.position.x + Math.sin(crashCamA) * rad, 3.4 + crashBlend * 5.5, carG.position.z + Math.cos(crashCamA) * rad);
+    const k = 3 + crashBlend * 3;
+    camera.position.x = THREE.MathUtils.damp(camera.position.x, _v1.x, k, dt);
+    camera.position.y = THREE.MathUtils.damp(camera.position.y, _v1.y, k, dt);
+    camera.position.z = THREE.MathUtils.damp(camera.position.z, _v1.z, k, dt);
+    camera.lookAt(carG.position.x, 0.6, carG.position.z);
     setFov(54, dt);
   }
 
